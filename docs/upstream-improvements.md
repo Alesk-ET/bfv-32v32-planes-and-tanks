@@ -39,9 +39,14 @@
 - **可配置化**：在 `Shared/Config.lua` 增加 `MaxBotTanks`、`MaxBotPlanes`（支持 `"auto"` 或具体数值，方便玩家在 32v32 魔改图上按自己 CPU 性能设为 16/20/32，同时不破坏原版默认行为）以及 `!bots set` 热修改支持。
 - **高并发载具部署优化**：当大量人机同时重生抢载具时，单次超时/拒绝就触发全队 20 秒 `pauseUntil` 会严重拖慢补位；建议改为仅在连续失败时退避，或对大载具上限场景采用短暂停（2 s）+ 短排队重试（`VEHICLE_QUEUE_MAX_WAITS`）。
 
-### 3. [性能优化建议] 40+ 辆地面坦克同屏时的服务端 CPU 减负
-在 6 核 12 线程 CPU 上实测同屏 ~50 辆坦克时出现明显卡顿，除游戏引擎自身 Havok 载具物理开销外，Lua AI 层有以下潜在优化空间：
-- **`Vehicles.lua` 残骸与扫描开销**：`MAX_WRECKS = 32` 与每 0.25 s 刷新全部载具列表在 64 辆坦克混战时会高频触发 `NavMesh:MarkObstacle`；可考虑根据当前活跃地面载具数自适应拉长非核心轮询周期（如 0.25 s → 0.5 s）或合并近邻残骸标记。
+### 3. [性能优化建议] 高密度 32v32 空战 / 坦克战时的服务端 CPU 减负
+在 6 核 12 线程 CPU 上实测 63 架飞机与 ~50 辆坦克高密度同屏时，除游戏引擎自身 Havok 物理开销外，Lua AI 层存在若干已实测见效的优化点（其中空战与缓存类优化已在本仓库 `apply_bots_patch.py --perf-opt` 中验证）：
+- **`Movement/Flying.lua` 63 机高空射线与 BFM 减负**：
+  - 按载具 `uniqueId` 缓存 `gunLine(vehicle)`，避免每帧重复遍历武器组件。
+  - 飞行高度安全（如 AGL > 140 m 且非拉起/俯冲态）时对地形 `Raycast` 做分帧与短时缓存，在 63 架飞机同屏时可削减 ~75–80% 的 Havok 射线查询，同时在低空/俯冲/拉起时保持全实时检测。
+  - 将 `airInReach` / `findAirThreat` 复用已算出的飞机高度，并把 7 候选 BFM 轨迹前向 rollout 选择降至 ~7 Hz（同时保持机炮瞄准与 3D 飞控维持 30 Hz）。
+- **`TankDeploys.lua` 缓存 `spawner:GetVehicleBundles(team)`**：同一局内出生点提供的载具清单不变，按 `uniqueId:team` 缓存可消除高频跨边界表构造。
+- **`Vehicles.lua` 残骸与扫描开销**：`MAX_WRECKS = 32` 与每 0.25 s 刷新全部载具列表在 64 辆坦克混战时会高频触发 `NavMesh:MarkObstacle`；实测在活跃载具 `>= 25` 时将非关键轨迹/残骸轮询间隔从 `2.0 s` 放宽至 `3.5 s` 可降低尖峰，进一步还可考虑合并近邻残骸标记。
 - **`Driving.lua` 集群寻路限流**：当 30+ 辆坦克同时从基地出发容易互相挤碰并高频触发脱困/倒车重寻路，建议对同一帧内触发的车辆 NavMesh 寻路请求做分帧配额（per-tick cap），并让 `CalmBotsHalfRate` 在高载具密度时优先降低后排非交战坦克的思考频率。
 
 ---

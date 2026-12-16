@@ -9,3 +9,4 @@ __pycache__/
 *.fbmod
 .DS_Store
 backups/
+plugins/InfantryLoadout/data/

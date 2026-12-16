@@ -53,7 +53,22 @@
 
 ---
 
-## 5. 开局第一分钟为什么人机都在走路，没有立刻满编上载具？
+## 5. 63 架飞机满编或边玩边录屏/直播时卡顿、掉帧怎么调优？
+
+1. **启用内置 32v32 AI 性能优化补丁**（`apply_bots_patch.py` 默认已开启 `--perf-opt --work-budget 120`）：
+   - 对 `Movement/Flying.lua` 做高空地形射线分帧缓存（低空 <140 m / 俯冲 / 拉起保持实时安全检测，高空削减约 75–80% Havok Raycast 负载）与 BFM 7 候选轨迹 7 Hz 节流（保持 30 Hz 机炮瞄准与飞控），并将 `BanAA` 升级为 3 Hz 缓存扫描。
+   - 进局后可在聊天框发 `!bots perf` 查看实时 AI 耗时（健康值通常 `< 3 ms/tick`）。
+2. **开局/开播前运行体检脚本**：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools/pre_launch_check.ps1
+   ```
+   - 16 GB 内存环境下建议开局前保留 **10 GB+ 可用物理内存**，避免触发硬盘换页大卡顿。
+   - 若 `TongaLauncher.exe` 被误最小化，脚本会自动将其还原，立刻消除单核 100% 空转。
+3. **可选 `user.cfg`（放在 `<BFV>\user.cfg`）**：边玩边录屏/直播时适当锁帧（如 `GameTime.MaxVariableFps 90`）并预留 1–2 个 CPU 线程（`Thread.MinFreeProcessorCount 2`），配合游戏设置开启 `FutureFrameRendering`、调低阴影品质，可显著提升帧时间稳定性。
+
+---
+
+## 6. 开局第一分钟为什么人机都在走路，没有立刻满编上载具？
 
 - 这是战地五引擎的固有行为：`ServerBFSoldierSpawnEntity` 会固定拒绝人机**进入关卡后的第一条命**直接部署进载具（返回 `result 2`）。
 - `Tonga-Bots` 因此保留了 `bot.spawnedOnLevel` 机制：人机第一条命先以步兵出生，阵亡一次后的每一次重生都会优先直接刷入飞机或坦克（菲耶尔约 1–2 分钟铺满 60+ 架飞机；战车风暴约 2–4 分钟大规模成群）。

@@ -15,14 +15,15 @@
   - `TotalCountSimultaneouslyOfTypeTeam1`（DJB2 Hash `0x2f6cbdb5` / `795655605`）
   - `TotalCountSimultaneouslyOfTypeTeam2`（DJB2 Hash `0x2f6cbdb6` / `795655606`）
 - 出生点内部的 `SelectionMappingEntityData` 读取该值作为队伍同类型并发封顶。
-- 菲耶尔 652 征服该值为 `6`（必须改为 `"Int32 32"`）；战车风暴征服未连线覆盖，默认走预制体 `-1`（不封顶）；而突破模式（如硫磺岛突破）通常**按阶段（Sector）**分别连线不同上限。
+- 菲耶尔 652 征服该值为 `6`（必须改为 `"Int32 36"`，为 32v32 满编预留 3–4 个热备槽位让玩家阵亡零等待秒部署）；战车风暴征服未连线覆盖，默认走预制体 `-1`（不封顶）；而突破模式（如硫磺岛突破）通常**按阶段（Sector）**分别连线不同上限。
+- **菲耶尔 652 特有的「全占 5 点封禁基地飞机」逻辑**：原版 `conquest0` 把全部基地飞机出生点的 `Enabled`（Hash `0x0028a000`）连向 `NOT(All5FlagsOwnedByTeam)`，导致一方占满 A–E 五点时己方基地飞机全部不可部署。`bfv_32v32_patcher.py` 在打菲耶尔补丁时通过 `strip_base_enabled_gate=True` 自动移除基地飞机出生点（含 2 条 HQ `LinkConnections`）的 `Enabled` `PropertyConnection`，使其回退到预制体默认值 `true`，同时完整保留 C 点飞机出生点的占点归属门控与开局倒计时锁。
 
 ### 2. 物理出生点实体数量（核心瓶颈）
 所有载具出生点底层都引用 `gameplay/vehiclespawnerprefabs/spawnerprefab`，其中 `VehicleSpawnReferenceObjectData.MaxCountSimultaneously = 1`。
 
 - **原版行为**：1 个出生点实体同一时刻只管 1 辆/架在场载具；一旦刷出，该 `ServerBFSoldierSpawnEntity` 的 `isEnabled` 变为 `false`，直到载具被毁才重新启用。
 - **为什么不能直接全局改 `spawnerprefab`？** 因为固定机枪、防空炮、防御工事、运输车也共用这份 `spawnerprefab`（且很多开了 `AutoSpawn = True`），全局改大可能导致固定武器叠刷。
-- **最稳妥的已验证方案**：直接在对应地图的图层 EBX（如菲耶尔的 `layer0_conquest0_layer`，或战车风暴的 `layer1_conquest0_team1` / `layer2_conquest0_team2`）中扩充 `SpatialPrefabReferenceObjectData` 实体数量到每队 ≥ 32 个，并在模式根 EBX（`conquest0`）与 `conquest0_networkregistry_win32` 中完成全部接线与注册。
+- **最稳妥的已验证方案**：直接在对应地图的图层 EBX（如菲耶尔的 `layer0_conquest0_layer` 扩充至每队 35 基地 + 1 C 点 = 36 个，或战车风暴的 `layer1_conquest0_team1` / `layer2_conquest0_team2` 扩充至每队 32 基地 + 2 据点 = 34 个）中扩充 `SpatialPrefabReferenceObjectData` 实体数量，并在模式根 EBX（`conquest0`）与 `conquest0_networkregistry_win32` 中完成全部接线与注册。
 
 ### 3. 服务端人机 Lua 层（`Tonga-Bots`）
 即使地图已经有 66/68 个出生点，原版 `Tonga-Bots` 仍会受限于：

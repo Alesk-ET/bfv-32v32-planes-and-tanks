@@ -2,8 +2,9 @@
 
 面向《战地风云 5》（Battlefield V）离线/局域网 **TONGA + Tonga-Bots** 生态的开源补丁与工具集，突破地图原版载具槽位与人机上限限制，实现：
 
-- **菲耶尔 652 征服（Fjell 652 Conquest）— 32v32 纯空战**：每方基地 32 + C 点 1 = **33 个空中出生点**，解除 `TotalCountSimultaneouslyOfType = 6` 封顶至 `32`，实测峰值同屏 **32 vs 29 = 61 架飞机**（双方峰值均达 32 架），搭配 `BanAA` 服务端插件禁用防空。
+- **菲耶尔 652 征服（Fjell 652 Conquest）— 32v32 纯空战**：每方基地 **35** + C 点 1 = **36 个空中出生点**，解除 `TotalCountSimultaneouslyOfType = 6` 封顶至 `36`，**移除原版「全占 5 点封禁基地飞机」逻辑**，即使 32v32 满编（31 AI + 1 真人）也始终保留 3–4 个热备槽位让玩家阵亡零等待秒部署；搭配 3 Hz 缓存版 `BanAA` 服务端插件禁用防空与 63 机高空射线/BFM 性能优化补丁。
 - **战车风暴征服（Panzerstorm UK/GER & US/GER Conquest）— 32v32 纯坦克战**：每方基地 32 + 据点 2 = **34 个坦克出生点**，全部 52 个新增地面出生点均经游戏内 Frostbite `RaycastManager` 实测校准地面高程、避开建筑/工事/补给站且严格位于基地战斗区域内，实测可稳定刷出几十辆同屏坦克混战。
+- **离线步兵自定义武器与配件插件（`InfantryLoadout`）**：局内通过 `!w` 聊天指令热切换主/副武器、装备、手雷以及瞄具/专长配件，支持自动扫描当前关卡全部可用武器并导出清单（实测单图可扫出 206 把武器、69 把主武器及全部配件分类），按玩家×兵种持久化保存并在重生时自动套用。
 
 > **免责声明**：本项目仅用于 **离线 / 本地 TONGA 私人对局与技术研究**，不包含任何 EA/DICE 游戏原文件、Frosty、TONGA 或第三方 MOD 的二进制文件。**严禁**将任何修改用于 EA 官方联机服务器。
 
@@ -17,12 +18,14 @@ bfv-32v32-planes-and-tanks/
 │   ├── bfv_32v32_patcher.py             # 统一动态 Manifest/EBX 补丁器（支持菲耶尔 & 战车风暴英德/美德）
 │   └── panzerstorm_calibrated_pads.json # 引擎 Raycast 实测校准的 52 个战车风暴地面坐标
 ├── plugins/
-│   ├── BanAA/                           # 独立禁防空服务端插件（清除防空筒弹药 + 踢出防空载具）
+│   ├── BanAA/                           # 独立禁防空服务端插件（3 Hz 缓存版：清除防空筒弹药 + 踢出防空载具）
+│   ├── InfantryLoadout/                 # 独立离线步兵自定义武器 & 配件/专长切换服务端插件（!w 指令）
 │   └── tonga-bots-patch/
-│       ├── apply_bots_patch.py          # 面向 MarneBF/Tonga-Bots 的可逆补丁安装器（已测提交 ece6e02）
+│       ├── apply_bots_patch.py          # 面向 MarneBF/Tonga-Bots 的可逆补丁安装器（含 32v32 性能优化，已测 ece6e02）
 │       └── test_bots_patch.py           # 补丁独立自检（--self-test）与安装后校验脚本
 ├── tools/
-│   └── extract_tonga_catalog.py         # 从 TongaLauncher.exe 提取地图/模式行号的工具
+│   ├── extract_tonga_catalog.py         # 从 TongaLauncher.exe 提取地图/模式行号的工具
+│   └── pre_launch_check.ps1             # 开局/开播前一键体检脚本（内存/Tonga 最小化自动还原/性能配置检查）
 └── docs/
     ├── architecture.md                  # Frostbite EBX v2 / Manifest 双索引原理与「如何扩展到其他地图」
     ├── troubleshooting.md               # 启动排错指南（含 Tonga 最小化失效根因、高权限注入与卡顿调优）
@@ -66,7 +69,7 @@ python patcher/bfv_32v32_patcher.py `
 
 ### 第 2 步：安装人机补丁与可选禁防空插件
 
-1. **给 `Tonga-Bots` 打上分图 32v32 补丁**（自动保存 `.pre32v32.bak` 备份，随时 `--restore` 还原）：
+1. **给 `Tonga-Bots` 打上分图 32v32 补丁与 63 机性能优化**（自动保存 `.pre32v32.bak` 备份，随时 `--restore` 还原）：
 
    ```powershell
    python plugins/tonga-bots-patch/apply_bots_patch.py `
@@ -77,6 +80,7 @@ python patcher/bfv_32v32_patcher.py `
      --apply
    ```
 
+   - 默认开启 `--perf-opt` 与 `--work-budget 120`：自动对 `Movement/Flying.lua`（缓存 `gunLine()`、高空地形射线分帧缓存、BFM 7 候选轨迹 7 Hz 决策 + 30 Hz 瞄准飞控）、`Vehicles.lua`（≥25 载具自适应延长非关键轮询）、`TankDeploys.lua`（按局缓存 `GetVehicleBundles`）及 `Shared/Config.lua`（`BotWorkBudgetMs = 120`、`CalmBotsHalfRate = true`）打上性能优化补丁；如需跳过可加 `--no-perf-opt`。
    > **中低配电脑流畅度提示**：同屏 64 辆地面坦克对 CPU 物理碰撞与 AI 寻路的压力远大于 64 架飞机。如果你在战车风暴感到明显掉帧/卡顿，把 `--max-tanks` 改为 `16` 或 `20`（例如 `--max-tanks 16` 实现 16v16 坦克大战），再重新运行一次上述命令即可，无需改动地图补丁！
 
    装好后可运行校验脚本核对已打补丁的 `TankDeploys.lua`（不依赖游戏文件的克隆后自检直接不带参数或加 `--self-test` 运行即可）：
@@ -93,6 +97,23 @@ python patcher/bfv_32v32_patcher.py `
 2. **（可选，纯空战推荐）安装 `BanAA` 插件**：
    - 将 `plugins/BanAA` 整个文件夹复制到 `<BFV>\plugins\BanAA`。
    - 在 `<BFV>\plugins\modlist.txt` 末尾新增一行 `BanAA`。
+
+3. **（可选，步兵换枪/配配件推荐）安装 `InfantryLoadout` 插件**：
+   - 将 `plugins/InfantryLoadout` 整个文件夹复制到 `<BFV>\plugins\InfantryLoadout`。
+   - 在 `<BFV>\plugins\modlist.txt` 末尾新增一行 `InfantryLoadout`。
+   - 进局后会自动扫描当前关卡的全部兵种武器并导出清单至 `<BFV>\plugins\InfantryLoadout\data\catalog.txt`，在游戏聊天框即可使用 `!w` 指令即时换枪配配件并自动保存（重生自动套用）：
+     - `!w help`：查看全部命令
+     - `!w list [关键词|0/1/2/5/6]`：按槽位或关键词查本图可用武器（如 `!w list stg`）
+     - `!w gun <武器名或编号>` / `!w slot <槽位> <武器名>`：替换主武器或副武器/装备/手雷
+     - `!w parts [槽位]`：查看当前武器全部配件/专长组并导出 `data\parts.txt`
+     - `!w att <组号> <选项号或关键词>` / `!w att <关键词>`：配置瞄具、枪管、专长等配件
+     - `!w show` / `!w apply` / `!w auto on|off` / `!w reset [all]`：查看、立即重套、开关自动套用或恢复原版
+
+4. **（可选）开局/开播前一键自检**：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools/pre_launch_check.ps1
+   ```
+   自动检查剩余物理内存、检测并还原被误最小化的 `TongaLauncher.exe` 窗口，以及核对 `user.cfg` 与 `PROFSAVE_profile` 性能设置。
 
 ### 第 3 步：启动对局
 
@@ -131,4 +152,4 @@ python patcher/bfv_32v32_patcher.py `
 ## 致谢与许可
 
 - 感谢 **TONGA** 团队、[MarneBF/Tonga-Bots](https://github.com/MarneBF/Tonga-Bots) 与 **Frosty Toolsuite** 开源社区为战地五离线 MOD 生态打下的基础。
-- **许可范围说明**：本仓库的 **MIT License**（见 [LICENSE](LICENSE)）**仅覆盖本仓库内的补丁脚本、自研插件（`BanAA`）与文档**，不覆盖上游 `MarneBF/Tonga-Bots`（上游仓库目前未附带开源许可证）、TONGA、Frosty 或任何 EA/DICE 游戏原文件，也不包含任何上游完整 Lua 源码。
+- **许可范围说明**：本仓库的 **MIT License**（见 [LICENSE](LICENSE)）**仅覆盖本仓库内的补丁脚本、自研插件（`BanAA`、`InfantryLoadout`）与文档**，不覆盖上游 `MarneBF/Tonga-Bots`（上游仓库目前未附带开源许可证）、TONGA、Frosty 或任何 EA/DICE 游戏原文件，也不包含任何上游完整 Lua 源码。
