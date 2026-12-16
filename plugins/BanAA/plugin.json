@@ -1,0 +1,6 @@
+{
+    "Name": "BanAA",
+    "Version": "1.0.0",
+    "ServerFiles": ["Server/init.lua"],
+    "ClientFiles": []
+}

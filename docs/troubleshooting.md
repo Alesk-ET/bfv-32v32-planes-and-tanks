@@ -1,0 +1,59 @@
+# 常见问题与实战排错指南
+
+---
+
+## 1. 必现报错：`Please launch the game from your distribution platform`
+
+如果你通过 Frosty Launch 启动游戏时，弹出小窗 `Frostbite` 并提示：
+> `Please launch the game from your distribution platform. If the issue persists, please repair your game and try again.`
+（随后约 1–2 分钟进程以 `0xBEEFCAFE` 心跳异常退出），请按以下顺序检查：
+
+### 原因 A（最隐蔽、最常见）：`TongaLauncher.exe` 窗口被最小化了！
+- **实锤根因**：逆向 `TongaLauncher.exe`（beta 1.0.0）发现，Frosty 模式下扫描 `bfv.exe` 并注入 `Tonga.dll` 的代码写在 UI 主帧函数 `0x1401fa560` 中；该函数开头检查 `IsIconic(hwnd)`，**只要窗口处于最小化状态就直接 `ret` 跳过整帧**！
+- **后果**：`Tonga.dll` 完全不会注入，游戏走原生 `bfv.exe` 签名校验（要求父进程证书部门为 `EA SPEAR AntiCheat Engineering`，而绕过反作弊后父进程是 `EASteamLauncher.exe`，部门为 `EAC`，必然弹窗失败）；同时跳过 VSync 后主循环空转，吃满一整颗 CPU 核心。
+- **解决**：**启动前及整局游戏期间，严禁最小化 `TongaLauncher.exe`！** 可以把它拖到屏幕角落或让游戏窗口直接盖住，只要不点最小化「—」即可。
+
+### 原因 B：权限不匹配（Steam/游戏是管理员，Tonga 是普通权限）
+- 如果 Steam 或游戏以管理员权限运行，普通权限的 `TongaLauncher.exe` 无法打开高权限 `bfv.exe` 句柄完成 DLL 注入。
+- **解决**：右键以**管理员身份运行** `TongaLauncher.exe`。
+
+### 原因 C：误点了 `HOST SERVER` 或直接点 `START GAME`
+- 使用 Frosty MOD 链路时，在 Tonga 中应点击 `START TONGA`，停留在 `TO PLAY WITH MODS, LAUNCH BATTLEFIELD V THROUGH THE FROSTY TOOLSUITE` 界面，然后**由 Frosty 点 Launch**（Steam 弹出自定义参数确认 `-dataPath "ModData/TONGA"` 时点蓝色「继续」）。进主菜单后再切回 Tonga 点 `HOST A GAME` → `START MAP`。
+
+---
+
+## 2. 进主菜单前无报错闪退（转储出现 `0xDEADDEAD`）
+
+- **原因**：某个安装包的 `cas.cat` 头部偏移 `572` 处的条目数与文件实际长度不符（`596 + count * 36 != filesize`），`bfv.exe` 在 `0x1405e2d08` 主动触发 `0xDEADDEAD` 退出。
+- **解决**：运行 `bfv_32v32_patcher.py --verify` 校验全部 `cas.cat`、`Manifest` 与 `layout.toc`；如受损可 `--restore` 或在 Frosty 中重新生成 `ModData` 后再 `--apply`。
+
+---
+
+## 3. 装了「通用载具 MOD」后，战车风暴人机一辆坦克都不开
+
+- **原因**：通用载具 `03_Support_Repair_Respawn` 往普通坦克出生点里加入了突击虎（`Sturmtiger`）、丘吉尔鳄鱼（`ChurchillCrocodile`）、管风琴（`Sherman_Calliope`）等小队支援车；原版 `Tonga-Bots` 的 `TankDeploys.lua` 只要检测到出生点包含这些词就会**跳过整个出生点**。
+- **解决**：使用本项目的 `plugins/tonga-bots-patch/apply_bots_patch.py`，已改为仅跳过「纯小队呼叫点（无任何常规坦克/飞机）」，常规坦克点正常放行，同时保留对固定炮塔/支援车的单车过滤。
+
+---
+
+## 4. 战车风暴加载几十辆坦克后帧率低、明显卡顿
+
+- **现象原因**：同屏 50–64 辆地面坦克同时进行 Havok 履带地形物理碰撞、炮塔射线、AI 地面寻路与残骸避障，对 CPU 和内存带宽的压力远高于 64 架空中飞机（实测在 6 核 12 线程 CPU + 16 GB 内存环境下，61 架飞机流畅，但 50+ 辆坦克会明显卡顿）。
+- **推荐调优方案**（按见效从大到小）：
+  1. **降低每队坦克并发上限**（最直接有效，**无需改动地图补丁**）：
+     ```powershell
+     python plugins/tonga-bots-patch/apply_bots_patch.py `
+       --bots-dir "<BFV>\plugins\Tonga-Bots" `
+       --max-tanks 16 --apply
+     ```
+     推荐中端配置从 `16`（16v16 = 32 辆坦克）或 `20`（20v20 = 40 辆坦克）起步，既能体验宏大装甲集群又保持流畅。
+  2. **按需减少总人数**：进局后在聊天框发 `!bots set amount 40`（或修改 `Tonga-Bots\Shared\Config.lua` 中的 `AutoBotCount`）。
+  3. **降低人机 AI CPU 预算**：在 `Tonga-Bots\Shared\Config.lua` 中适当调小 `BotWorkBudgetMs`（默认 `300`，可尝试 `150`–`200`）并将 `CalmBotsHalfRate` 设为 `true`。
+  4. **游戏画面设置**：降低「网格品质」「地形品质」「后期处理」与「阴影」，减轻 CPU Draw Call 与物理粒子负担。
+
+---
+
+## 5. 开局第一分钟为什么人机都在走路，没有立刻满编上载具？
+
+- 这是战地五引擎的固有行为：`ServerBFSoldierSpawnEntity` 会固定拒绝人机**进入关卡后的第一条命**直接部署进载具（返回 `result 2`）。
+- `Tonga-Bots` 因此保留了 `bot.spawnedOnLevel` 机制：人机第一条命先以步兵出生，阵亡一次后的每一次重生都会优先直接刷入飞机或坦克（菲耶尔约 1–2 分钟铺满 60+ 架飞机；战车风暴约 2–4 分钟大规模成群）。

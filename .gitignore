@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.bak
+*.log
+*.pem
+*.exe
+*.dll
+*.zip
+*.fbmod
+.DS_Store
+backups/
