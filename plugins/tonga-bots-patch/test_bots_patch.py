@@ -164,6 +164,7 @@ def verify_tank_deploys_text(text: str, label: str, expect_planes: int = 32, exp
     assert mp == expect_planes and mt == expect_tanks, f"Expected {expect_planes}/{expect_tanks}, got {mp}/{mt}"
     assert "mp_arcticfjell" in text and "mp_hannut" in text and "mp_hannut_us" in text
     assert "isPureCallInSpawner" in text
+    assert "spawnerBundlesCache" in text and "getCachedBundles" in text
 
     plane_cap = extract_lua_func(
         text, "local function botPlaneCap(slots, humans, limit)", "bot_plane_cap", {"MAX_PLANES_PER_TEAM": mp}
@@ -211,6 +212,15 @@ def run_self_test():
     bs_twice = apply_bots_patch.patch_bot_spawner(bs_once)
     assert bs_twice == bs_once
     print("OK self-test(BotSpawner): anti-air launcher filter applied and idempotent")
+
+    # 4. Vehicles.lua & Config.lua perf patch self-tests
+    vh_stub = "    if trailTimer <= 0 then\n        trailTimer = 2.0\n    end\n"
+    vh_patched = apply_bots_patch.patch_vehicles_perf(vh_stub)
+    assert "#list >= 25 and 3.5 or 2.0" in vh_patched
+    cf_stub = "    BotWorkBudgetMs = 300,\n    CalmBotsHalfRate = false,\n"
+    cf_patched = apply_bots_patch.patch_config_perf(cf_stub, work_budget_ms=120, calm_half_rate=True)
+    assert "BotWorkBudgetMs = 120," in cf_patched and "CalmBotsHalfRate = true," in cf_patched
+    print("OK self-test(Perf): Vehicles adaptive timer & Config budget/calm-rate patches verified")
 
 
 def main():

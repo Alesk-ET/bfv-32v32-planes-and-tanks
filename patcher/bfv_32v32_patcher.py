@@ -2,7 +2,8 @@
 Unified dynamic Frostbite Manifest & EBX v2 patcher for Battlefield V offline TONGA 32v32 battles.
 
 Supported maps:
-  - fjell          : Fjell 652 Conquest (32v32 pure aircraft; 32 Base + 1 C-flag = 33 per team)
+  - fjell          : Fjell 652 Conquest (32v32 pure aircraft; 35 Base + 1 C-flag = 36 per team,
+                     all-cap HQ lock disabled, 3 hot-spare slots so humans always have an instant plane)
   - panzerstorm    : Panzerstorm Conquest UK vs GER (32v32 pure tanks; 32 Base + 2 flags = 34 per team)
   - panzerstorm-us : Panzerstorm Conquest US vs GER (32v32 pure tanks; 32 Base + 2 flags = 34 per team)
   - all            : All three bundles above (fully composable & independently restorable)
@@ -295,11 +296,16 @@ class EbxInfo:
 
 # --- Spawner Geometry Generators ---
 def make_fjell_plane_specs():
-    """Generate 27 T1 Base + 27 T2 Base flying-start plane spawners in 3 altitude tiers."""
+    """Generate 30 T1 Base + 30 T2 Base flying-start plane spawners in 3 altitude tiers.
+
+    Combined with 5 vanilla base + 1 C-flag spawners per team, this gives 35 Base + 1 C-flag = 36
+    spawners per team so even at full 32v32 (31 bot + 1 human), 3+ hot-spare slots stay immediately
+    deployable on respawn with zero cooldown wait.
+    """
     def arc_points(angles_deg, radii, altitudes, existing_pts):
         pts = []
         for tier_i, (r, y) in enumerate(zip(radii, altitudes)):
-            shift = 2.5 if (tier_i % 2 == 1) else 0.0
+            shift = 2.0 if (tier_i % 2 == 1) else 0.0
             for a_deg in angles_deg:
                 ang = math.radians(a_deg + shift)
                 x = r * math.sin(ang)
@@ -322,10 +328,10 @@ def make_fjell_plane_specs():
         assert min_d >= 30.0, f"Fjell plane spawners too close: {min_d:.2f} m"
         return pts, min_d
 
-    t1_angles = [4.0, 10.0, 16.0, 22.0, 28.0, 34.0, 40.0, 46.0, 52.0]
+    t1_angles = [2.0, 7.5, 13.0, 18.5, 24.0, 29.5, 35.0, 40.5, 46.0, 51.5]
     t1_pts, t1_min_d = arc_points(t1_angles, [1295.0, 1260.0, 1295.0], [1085.0, 1125.0, 1165.0], FJELL_EXISTING_T1)
 
-    t2_angles = [-148.0, -152.5, -157.0, -161.5, -166.0, -170.5, -175.0, -179.5, -184.0]
+    t2_angles = [-147.0, -151.2, -155.4, -159.6, -163.8, -168.0, -172.2, -176.4, -180.6, -184.8]
     t2_pts, t2_min_d = arc_points(t2_angles, [1275.0, 1240.0, 1275.0], [1095.0, 1135.0, 1175.0], FJELL_EXISTING_T2)
 
     t1_specs, t2_specs = [], []
@@ -473,8 +479,17 @@ def build_conquest0_with_spawners(
     t1_specs: list,
     t2_specs: list,
     lift_total_cap_to: int = None,
+    strip_base_enabled_gate: bool = False,
 ) -> bytes:
-    """Wire PropertyConnections & LinkConnections for new base spawners; optionally lift TotalCount cap."""
+    """Wire PropertyConnections & LinkConnections for new base spawners; optionally lift TotalCount cap.
+
+    When strip_base_enabled_gate=True (used for Fjell 652), removes the vanilla Enabled (0x0028a000)
+    PropertyConnections targeting HQ base spawners (those with 2 HQ LinkConnections). On Fjell 652
+    vanilla wires HQ plane Enabled to NOT(All5FlagsOwnedByTeam), which disables ALL base plane
+    spawners whenever a team holds all 5 flags — leaving players with 0 deployable planes!
+    Leaving Enabled unconnected falls back to the prefab default (Boolean True), matching Panzerstorm
+    HQ tank spawners while preserving pre-round lock and C-flag plane ownership.
+    """
     info = EbxInfo(orig)
     assert info.boxed_count == 0
     root_fmap = info.class_fields(info.instance_spans[0][3])
@@ -497,7 +512,7 @@ def build_conquest0_with_spawners(
     def learn_base_template(layer_guid: uuid.UUID, candidate_guids: set, want_team2: bool = None):
         # Base spawners always have 2 LinkConnections (to the two HQ vehicle hubs).
         # If both teams share one layer (Fjell), distinguish Team 2 by presence of HASH_TEAM PropertyConnection.
-        for ig in candidate_guids:
+        for ig in sorted(candidate_guids, key=lambda g: g.bytes_le):
             key = (layer_guid, ig)
             lcs = lc_by_key.get(key, [])
             pcs = pc_by_key.get(key, [])
@@ -512,6 +527,16 @@ def build_conquest0_with_spawners(
     same_layer = (t1_layer_guid == t2_layer_guid)
     t1_pc_tmpl, t1_lc_tmpl = learn_base_template(t1_layer_guid, t1_template_guids, want_team2=False if same_layer else None)
     t2_pc_tmpl, t2_lc_tmpl = learn_base_template(t2_layer_guid, t2_template_guids, want_team2=True if same_layer else None)
+
+    base_keys_to_unblock = set()
+    if strip_base_enabled_gate:
+        for layer_guid, cand_guids in ((t1_layer_guid, t1_template_guids), (t2_layer_guid, t2_template_guids)):
+            for ig in cand_guids:
+                key = (layer_guid, ig)
+                if len(lc_by_key.get(key, [])) == 2:
+                    base_keys_to_unblock.add(key)
+        t1_pc_tmpl = [c for c in t1_pc_tmpl if c[2] != HASH_ENABLED]
+        t2_pc_tmpl = [c for c in t2_pc_tmpl if c[2] != HASH_ENABLED]
 
     n_add = len(t1_specs) + len(t2_specs)
     imp_insert_off = info.imports_offset + info.guid_count * 32
@@ -566,14 +591,33 @@ def build_conquest0_with_spawners(
                     patched_fields += 1
         assert patched_fields > 0, "Failed to locate InterfaceDescriptorData field for TotalCount cap"
 
-    pc_bytes = bytearray(arrays_part[aoff_pc : aoff_pc + acnt_pc * 20])
+    pc_bytes = bytearray()
+    kept_orig_pc = 0
+    stripped_enabled_pc = 0
+    for k in range(acnt_pc):
+        off = aoff_pc + k * 20
+        src, dst, sf, tf, fl = struct.unpack_from("<IIiiI", arrays_part, off)
+        if (
+            strip_base_enabled_gate
+            and tf == HASH_ENABLED
+            and (dst & 0x80000000)
+            and info.imports[dst & 0x7FFFFFFF] in base_keys_to_unblock
+        ):
+            stripped_enabled_pc += 1
+            continue
+        pc_bytes.extend(arrays_part[off : off + 20])
+        kept_orig_pc += 1
+    if strip_base_enabled_gate:
+        assert stripped_enabled_pc == len(base_keys_to_unblock) and stripped_enabled_pc > 0, (
+            f"Expected to strip {len(base_keys_to_unblock)} base Enabled gates, stripped {stripped_enabled_pc}"
+        )
     for dst in t1_ptrs:
         for src, sf, tf, fl in t1_pc_tmpl:
             pc_bytes.extend(struct.pack("<IIiiI", src, dst, sf, tf, fl))
     for dst in t2_ptrs:
         for src, sf, tf, fl in t2_pc_tmpl:
             pc_bytes.extend(struct.pack("<IIiiI", src, dst, sf, tf, fl))
-    new_acnt_pc = acnt_pc + len(t1_ptrs) * len(t1_pc_tmpl) + len(t2_ptrs) * len(t2_pc_tmpl)
+    new_acnt_pc = kept_orig_pc + len(t1_ptrs) * len(t1_pc_tmpl) + len(t2_ptrs) * len(t2_pc_tmpl)
     while len(arrays_part) % 4 != 0:
         arrays_part.append(0)
     arrays_part.extend(struct.pack("<I", new_acnt_pc))
@@ -959,12 +1003,12 @@ def do_apply(
             l0_info = EbxInfo(l0_orig)
             existing_plane_guids = {s[4] for _, s, _ in find_spawners_by_bp(l0_info, PILOT_FLYINGSTART_GUIDS)}
             t1_specs, t2_specs, d1, d2 = make_fjell_plane_specs()
-            print(f"[fjell] 27 T1 + 27 T2 flying-start planes (min clearance T1={d1:.1f}m, T2={d2:.1f}m)")
+            print(f"[fjell] 30 T1 + 30 T2 flying-start planes (35 base + 1 C-flag = 36/team; min clearance T1={d1:.1f}m, T2={d2:.1f}m)")
             new_ebxs["l0"] = append_spawners_to_layer(l0_orig, PILOT_FLYINGSTART_GUIDS, t1_specs + t2_specs)
             new_ebxs["c0"] = build_conquest0_with_spawners(
                 c0_orig, l0_info.file_guid, l0_info.file_guid,
                 existing_plane_guids, existing_plane_guids,
-                t1_specs, t2_specs, lift_total_cap_to=32,
+                t1_specs, t2_specs, lift_total_cap_to=36, strip_base_enabled_gate=True,
             )
             new_ebxs["nr"] = build_networkregistry(nr_orig, l0_info.file_guid, l0_info.file_guid, t1_specs, t2_specs)
         else:
@@ -1202,12 +1246,39 @@ def do_verify(game_root: pathlib.Path, mod_pack: str, zstd_dll: pathlib.Path, ma
         if key == "fjell":
             l0, c0 = checked["l0"], checked["c0"]
             hits = find_spawners_by_bp(l0, PILOT_FLYINGSTART_GUIDS)
-            assert len(hits) == 66, f"fjell: expected 66 plane spawners, got {len(hits)}"
+            assert len(hits) == 72, f"fjell: expected 72 plane spawners (35+1 per team), got {len(hits)}"
+            plane_keys = {(l0.file_guid, s[4]) for _, s, _ in hits}
             for _, s, _ in hits:
                 assert (l0.file_guid, s[4]) in nr_set
-            # Confirm "Int32 32" string is present in conquest0
-            assert b"Int32 32\x00" in c0.data[c0.strings_offset : c0.payload_offset]
-            print(f"[verify] FJELL PASSED! 66 plane spawners (33 vs 33), cap=32, netreg={checked['nr'].guid_count}")
+            # Confirm "Int32 36" string is present in conquest0
+            assert b"Int32 36\x00" in c0.data[c0.strings_offset : c0.payload_offset]
+            # Confirm only the 2 C-flag spawners keep Enabled PropertyConnections; all 70 HQ base spawners stay unblocked
+            c0_rf = c0.class_fields(c0.instance_spans[0][3])
+            pc_idx = struct.unpack_from("<I", c0.data, c0.instance_spans[0][1] + c0_rf["PropertyConnections"])[0]
+            lc_idx = struct.unpack_from("<I", c0.data, c0.instance_spans[0][1] + c0_rf["LinkConnections"])[0]
+            aoff_pc, acnt_pc, _ = c0.arrays[pc_idx]
+            aoff_lc, acnt_lc, _ = c0.arrays[lc_idx]
+            lc_cnt = {}
+            for k in range(acnt_lc):
+                _, dst, _, _ = struct.unpack_from("<IIii", c0.data, c0.arrays_offset + aoff_lc + k * 16)
+                if dst & 0x80000000:
+                    dk = c0.imports[dst & 0x7FFFFFFF]
+                    if dk in plane_keys:
+                        lc_cnt[dk] = lc_cnt.get(dk, 0) + 1
+            enabled_base, enabled_flag = 0, 0
+            for k in range(acnt_pc):
+                _, dst, _, tf, _ = struct.unpack_from("<IIiiI", c0.data, c0.arrays_offset + aoff_pc + k * 20)
+                if tf == HASH_ENABLED and (dst & 0x80000000):
+                    dk = c0.imports[dst & 0x7FFFFFFF]
+                    if dk in plane_keys:
+                        if lc_cnt.get(dk, 0) == 2:
+                            enabled_base += 1
+                        else:
+                            enabled_flag += 1
+            assert enabled_base == 0 and enabled_flag == 2, (
+                f"fjell: expected 0 base Enabled gates & 2 C-flag gates, got base={enabled_base}, flag={enabled_flag}"
+            )
+            print(f"[verify] FJELL PASSED! 72 plane spawners (35 base + 1 C-flag per team), cap=36, HQ all-cap lock removed, netreg={checked['nr'].guid_count}")
         else:
             l1, l2 = checked["l1"], checked["l2"]
             t1_hits = find_spawners_by_bp(l1, TANKER_GUIDS)
