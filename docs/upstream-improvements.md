@@ -57,3 +57,11 @@
 2. **BFV 离线地图改包开发者注意事项**：
    - Frosty 在 `ModData` 中使用符号链接映射未修改的 `cas_01.cas`，任何外部工具必须检测 `is_symlink()`，避免意外破坏原版 `Data\`。
    - BFV 运行期强依赖 `initialexperience\cas_XX.cas`（Manifest）与 `layout.toc` 同步更新，且 `cas.cat` 偏移 `572` 的条目数错误会触发 `0xDEADDEAD`。本仓库的 `patcher/bfv_32v32_patcher.py` 可作为纯 Python 动态解析 Manifest 与构造 EBX v2 的开源参考实现。
+3. **[严重崩溃 Bug 报告] Universal Vehicles 在太平洋 4 张地图遗漏 Pakwagen 网络注册表条目**：
+   - **受影响地图**：`mp_iwojima`、`mp_tropicislands`、`mp_wakeisland`、`mp_jungle`。
+   - **缺失资产（3 个）**：
+     - `gameplay/vehicles/common/unlocks/reinforcements/veh_hanomag_at_customization_asset`（`fg=8e18d69b7d88314080524c9d5bdcfb26`, `ig=b7c22581d2e3974c8ecf4f5ea82b9ad2`）
+     - `gameplay/vehicles/common/unlocks/reinforcements/u_veh_halftrack_pakwagen`（`fg=878db81b17e9e24f858e2fbddfc6de03`, `ig=ec29eb6bbfe78543b599eb462b087649`）
+     - `gameplay/vehicles/common/unlocks/ger/u_veh_halftrack_pakwagen_pa_pak40`（`fg=5e6e2c59aa161a46bfd2fedf7541fa26`, `ig=8b327b92d0f4c746a53f98a4de770e89`）
+   - **机制说明**：由于寒霜引擎 `SvPlayer_SB0_bit5_writeUnlocks`（`0x1418584a0`）在过滤未注册 `UnlockAssetBase` 后仍按未过滤长度 `N` 写出比特流，只要任意真人或人机在这 4 张图生成 `Vehicle_Halftrack_Hanomag_AT`，就会向 Ghost 流注入 `0 + 0xDEADBEEF`，稳定引发越界闪退（`RDI=0x3dde, factoryId=0x16`）或静默踢回主菜单。
+   - **建议修复**：将上述 3 个资产补充注册进 4 张太平洋地图的 `mp_*_networkregistry_win32`（详见本仓库 `patcher/bfv_pacific_netreg_patcher.py`），并同时在 `vehicles_tank_class_pacific` 中为 `ChurchillAVRE` / `StaghoundMG` 补全 `TeamEntityData` 定制资产或移出常规池。

@@ -106,6 +106,7 @@ local function continue(bot)
         finish(bot)
         return
     end
+    local result, unlocks = player:SpawnInVehicle(deploy.spawner, deploy.bundle, planeWeapons(deploy.bundle))
     if not vehicle then
         finish(bot)
         Stats.Add("tankDeploysFailed")
@@ -165,6 +166,9 @@ def verify_tank_deploys_text(text: str, label: str, expect_planes: int = 32, exp
     assert "mp_arcticfjell" in text and "mp_hannut" in text and "mp_hannut_us" in text
     assert "isPureCallInSpawner" in text
     assert "spawnerBundlesCache" in text and "getCachedBundles" in text
+    for bad_veh in ("Halftrack_Hanomag_AT", "Halftrack_M3_AT", "ChurchillAVRE", "StaghoundMG"):
+        assert f'"{bad_veh}"' in text, f"Missing {bad_veh} in NO_BOT"
+    assert "Guard against sector/flag transitions" in text, "Missing pre-SpawnInVehicle sector/team guard"
 
     plane_cap = extract_lua_func(
         text, "local function botPlaneCap(slots, humans, limit)", "bot_plane_cap", {"MAX_PLANES_PER_TEAM": mp}
@@ -177,6 +181,9 @@ def verify_tank_deploys_text(text: str, label: str, expect_planes: int = 32, exp
     assert plane_cap(33, 0, mp) == mp
     assert plane_cap(2, 1, 0) == 0
     assert plane_cap(0, 0, mp) == 0
+    assert plane_cap(3, 1, None) == 2
+    assert plane_cap(3, 0, None) == 3
+    assert 'priority = "random"' in text
 
     assert tank_cap(34, 1, mt) == max(0, mt - 1)
     assert tank_cap(34, 0, mt) == mt

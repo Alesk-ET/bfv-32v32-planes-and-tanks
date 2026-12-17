@@ -76,7 +76,7 @@ local MAP_PROFILES = {{
     mp_hannut      = {{ maxPlanes = 0, maxTanks = {max_tanks}, priority = "tank" }},
     mp_hannut_us   = {{ maxPlanes = 0, maxTanks = {max_tanks}, priority = "tank" }},
 }}
-local DEFAULT_PROFILE = {{ maxPlanes = MAX_PLANES_PER_TEAM, maxTanks = TANKS_PER_TEAM, priority = "plane" }}
+local DEFAULT_PROFILE = {{ maxPlanes = nil, maxTanks = TANKS_PER_TEAM, priority = "random" }}
 
 local function currentProfile()
     local raw = (Game and Game.GetMapName and Game:GetMapName()) or ""
@@ -104,8 +104,9 @@ local function getCachedBundles(spawner, team)
 end
 
 -- How many bot planes this team may have. slots: plane spawners. humans: real players.
+-- When limit is nil (normal maps), cap at the map's real plane slots minus humans.
 local function botPlaneCap(slots, humans, limit)
-    local maxP = limit ~= nil and limit or MAX_PLANES_PER_TEAM
+    local maxP = limit ~= nil and limit or slots
     if slots <= 0 or maxP <= 0 then
         return 0
     end
@@ -137,16 +138,19 @@ end"""
     )
 
     # 2. Extend NO_BOT / CALL_INS (for Universal Vehicles compatibility) and optional AA tank ban
+    # Excludes fixed-gun AT halftrack call-ins (Halftrack_Hanomag_AT, Halftrack_M3_AT) and
+    # Universal Vehicles Pacific entries without TeamEntityData customization (ChurchillAVRE, StaghoundMG).
     text = replace_once(
         text,
         '\n    "ChurchillCrocodile", "Sherman_Calliope" }',
-        '\n    "ChurchillCrocodile", "Sherman_Calliope", "Calliope", "Hachi" }',
+        '\n    "ChurchillCrocodile", "Sherman_Calliope", "Calliope", "Hachi",\n'
+        '    "Halftrack_Hanomag_AT", "Halftrack_M3_AT", "ChurchillAVRE", "StaghoundMG" }',
         "NO_BOT list",
     )
     text = replace_once(
         text,
         'local CALL_INS = { "Sturmtiger", "ChurchillCrocodile", "Sherman_Calliope" }',
-        'local CALL_INS = { "Sturmtiger", "ChurchillCrocodile", "Sherman_Calliope", "Calliope", "Hachi" }',
+        'local CALL_INS = { "Sturmtiger", "ChurchillCrocodile", "Sherman_Calliope", "Calliope", "Hachi", "Halftrack_Hanomag_AT", "Halftrack_M3_AT" }',
         "CALL_INS list",
     )
     if ban_aa_tanks:
@@ -412,14 +416,20 @@ end"""
     local kind
     if prof.priority == "tank" then
         kind = tanksOpen and "tank" or (planesOpen and "plane" or nil)
-    else
+    elseif prof.priority == "plane" then
         kind = planesOpen and "plane" or (tanksOpen and "tank" or nil)
+    else
+        if tanksOpen and planesOpen then
+            kind = math.random(2) == 1 and "tank" or "plane"
+        else
+            kind = tanksOpen and "tank" or (planesOpen and "plane" or nil)
+        end
     end
     if not kind then
         return false
     end
     local options, skipped, busyCount = collect(team, kind, player.id)
-    local isMassMode = (kind == "plane" and prof.maxPlanes >= 16) or (kind == "tank" and prof.maxTanks >= 16)
+    local isMassMode = (kind == "plane" and (prof.maxPlanes or 0) >= 16) or (kind == "tank" and (prof.maxTanks or 0) >= 16)
     if #options == 0 and isMassMode then
         -- Wait briefly when a usable spawner is only busy with another bot's 4 s deploy,
         -- so respawning bots fill vehicles instead of dropping onto foot.
@@ -505,19 +515,32 @@ end"""
     text = replace_once(
         text,
         '    pauseUntil[team] = Clock.now + 5\n    Stats.Add("tankDeploysRefused")\n    Log.Limited("tank refused", string.format("tank deploys: no spawner took team %d\'s selection - paused 5 s: %s", team,\n        table.concat(turnedAwayWhy, "; ")))',
-        '    local prof = currentProfile()\n    local fastPause = (kind == "plane" or prof.maxTanks >= 16) and 2 or 5\n    pauseUntil[team] = Clock.now + fastPause\n    Stats.Add("tankDeploysRefused")\n    Log.Limited("tank refused", string.format("tank deploys: no spawner took team %d\'s selection - paused %d s: %s", team,\n        fastPause, table.concat(turnedAwayWhy, "; ")))',
+        '    local prof = currentProfile()\n    local fastPause = ((kind == "plane" and (prof.maxPlanes or 0) >= 16) or (prof.maxTanks or 0) >= 16) and 2 or 5\n    pauseUntil[team] = Clock.now + fastPause\n    Stats.Add("tankDeploysRefused")\n    Log.Limited("tank refused", string.format("tank deploys: no spawner took team %d\'s selection - paused %d s: %s", team,\n        fastPause, table.concat(turnedAwayWhy, "; ")))',
         "start fastPause",
     )
     text = replace_once(
         text,
         '        pauseUntil[player.teamId] = Clock.now + 20\n        finish(bot)',
-        '        local prof = currentProfile()\n        pauseUntil[player.teamId] = Clock.now + ((deploy.kind == "plane" or prof.maxTanks >= 16) and 2 or 20)\n        finish(bot)',
+        '        local prof = currentProfile()\n        pauseUntil[player.teamId] = Clock.now + (((deploy.kind == "plane" and (prof.maxPlanes or 0) >= 16) or (prof.maxTanks or 0) >= 16) and 2 or 20)\n        finish(bot)',
         "continue timeout fastPause",
     )
     text = replace_once(
         text,
+        "    local result, unlocks = player:SpawnInVehicle(deploy.spawner, deploy.bundle, planeWeapons(deploy.bundle))",
+        "    -- Guard against sector/flag transitions disabling or flipping spawner ownership during MIN_WAIT.\n"
+        "    local asSpawn = SpawnEntity(deploy.spawner)\n"
+        "    if asSpawn ~= nil and (not asSpawn.isEnabled or (asSpawn.team ~= nil and asSpawn.team ~= 0 and asSpawn.team ~= player.teamId)) then\n"
+        "        player:CancelVehicleSpawn(deploy.spawner)\n"
+        "        finish(bot)\n"
+        "        return false\n"
+        "    end\n"
+        "    local result, unlocks = player:SpawnInVehicle(deploy.spawner, deploy.bundle, planeWeapons(deploy.bundle))",
+        "continue pre-spawn sector/team guard",
+    )
+    text = replace_once(
+        text,
         '    if not vehicle then\n        finish(bot)\n        Stats.Add("tankDeploysFailed")\n        pauseUntil[player.teamId] = Clock.now + 20',
-        '    if not vehicle then\n        local prof = currentProfile()\n        local failPause = (deploy.kind == "plane" or prof.maxTanks >= 16) and 2 or 20\n        finish(bot)\n        Stats.Add("tankDeploysFailed")\n        pauseUntil[player.teamId] = Clock.now + failPause',
+        '    if not vehicle then\n        local prof = currentProfile()\n        local failPause = ((deploy.kind == "plane" and (prof.maxPlanes or 0) >= 16) or (prof.maxTanks or 0) >= 16) and 2 or 20\n        finish(bot)\n        Stats.Add("tankDeploysFailed")\n        pauseUntil[player.teamId] = Clock.now + failPause',
         "continue fail fastPause",
     )
     text = replace_once(
@@ -1004,8 +1027,37 @@ def do_apply(
             )
             cur_td = cur_td.replace("spawner:GetVehicleBundles(team) or {}", "getCachedBundles(spawner, team)")
             cur_td = cur_td.replace("spawner:GetVehicleBundles(team)", "getCachedBundles(spawner, team)")
+        if '"Halftrack_Hanomag_AT"' not in cur_td:
+            cur_td = replace_once(
+                cur_td,
+                '\n    "ChurchillCrocodile", "Sherman_Calliope", "Calliope", "Hachi" }',
+                '\n    "ChurchillCrocodile", "Sherman_Calliope", "Calliope", "Hachi",\n'
+                '    "Halftrack_Hanomag_AT", "Halftrack_M3_AT", "ChurchillAVRE", "StaghoundMG" }',
+                "in-place NO_BOT pacific/AT-halftrack update",
+            )
+        if 'local CALL_INS = { "Sturmtiger", "ChurchillCrocodile", "Sherman_Calliope", "Calliope", "Hachi" }' in cur_td:
+            cur_td = replace_once(
+                cur_td,
+                'local CALL_INS = { "Sturmtiger", "ChurchillCrocodile", "Sherman_Calliope", "Calliope", "Hachi" }',
+                'local CALL_INS = { "Sturmtiger", "ChurchillCrocodile", "Sherman_Calliope", "Calliope", "Hachi", "Halftrack_Hanomag_AT", "Halftrack_M3_AT" }',
+                "in-place CALL_INS AT-halftrack update",
+            )
+        if "Guard against sector/flag transitions" not in cur_td:
+            cur_td = replace_once(
+                cur_td,
+                "    local result, unlocks = player:SpawnInVehicle(deploy.spawner, deploy.bundle, planeWeapons(deploy.bundle))",
+                "    -- Guard against sector/flag transitions disabling or flipping spawner ownership during MIN_WAIT.\n"
+                "    local asSpawn = SpawnEntity(deploy.spawner)\n"
+                "    if asSpawn ~= nil and (not asSpawn.isEnabled or (asSpawn.team ~= nil and asSpawn.team ~= 0 and asSpawn.team ~= player.teamId)) then\n"
+                "        player:CancelVehicleSpawn(deploy.spawner)\n"
+                "        finish(bot)\n"
+                "        return false\n"
+                "    end\n"
+                "    local result, unlocks = player:SpawnInVehicle(deploy.spawner, deploy.bundle, planeWeapons(deploy.bundle))",
+                "in-place continue pre-spawn sector/team guard",
+            )
         td.write_text(cur_td, encoding="utf-8")
-        print(f"[apply] Upgraded existing patched {td} in-place (max_planes={max_planes}, max_tanks={max_tanks}, bundleCache=True)")
+        print(f"[apply] Upgraded existing patched {td} in-place (max_planes={max_planes}, max_tanks={max_tanks}, bundleCache=True, safeNoBot=True)")
 
     if ban_aa_launchers:
         bs = bots_dir / "Server" / "BotSpawner.lua"

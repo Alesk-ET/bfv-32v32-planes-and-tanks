@@ -72,3 +72,16 @@
 
 - 这是战地五引擎的固有行为：`ServerBFSoldierSpawnEntity` 会固定拒绝人机**进入关卡后的第一条命**直接部署进载具（返回 `result 2`）。
 - `Tonga-Bots` 因此保留了 `bot.spawnedOnLevel` 机制：人机第一条命先以步兵出生，阵亡一次后的每一次重生都会优先直接刷入飞机或坦克（菲耶尔约 1–2 分钟铺满 60+ 架飞机；战车风暴约 2–4 分钟大规模成群）。
+
+---
+
+## 7. 装了「通用载具 MOD」后，在硫磺岛等太平洋地图打到一半突然黑屏回主菜单或卡死闪退
+
+- **典型特征**：只在太平洋 4 张地图（`MP_IwoJima`、`MP_TropicIslands`、`MP_WakeIsland`、`MP_Jungle`）出现；开局 4–40 分钟内随机触发，可能表现为突然黑屏回到主菜单，或画面定格 1 秒后直接闪退（崩溃转储中寄存器恒定为 `RDI = R12 = R14 = 0x3dde`，`R8 = 0x2c` / `factoryId = 0x16`）。
+- **实锤根因**：
+  - 全游戏 44 辆载具中，唯独 `Vehicle_Halftrack_Hanomag_AT`（德军 Pakwagen）的 3 个定制/解锁资产（`veh_hanomag_at_customization_asset`、`u_veh_halftrack_pakwagen`、`u_veh_halftrack_pakwagen_pa_pak40`）**不在**载具自身 BlueprintBundle 的 `NetworkRegistryAsset` 中，原版仅把它们注册在 18 张欧洲/北非地图的 `mp_*_networkregistry_win32` 里。
+  - `01_Universal_Vehicles_V1.1` 把 Pakwagen 放进了太平洋 4 张地图的坦克出生点，却未把这 3 个 GUID 写入 4 张太平洋地图的 `mp_*_networkregistry_win32`。
+  - 任何真人或人机在太平洋地图开出 Pakwagen 时，引擎 `SvPlayer_SB0_bit5_writeUnlocks`（`0x1418584a0`）会把未注册的 2 个解锁项过滤掉（`M = N - 2`），但循环写比特流时却仍按未过滤计数 `N` 越界写出，导致 `0 + 0xDEADBEEF` 污染紧随其后的 Ghost 帧头，直接引发越界崩溃或断线。
+- **双层解决方案**：
+  1. **底层数据根治（真人+人机全面免疫）**：运行 `patcher/bfv_pacific_netreg_patcher.py --game-dir "<BFV>" --frosty-dir "<Frosty>" --apply`，自动将缺失的 3 个 Pakwagen 资产补注册到 4 张太平洋地图的 `NetworkRegistryAsset` 中。
+  2. **人机补丁加固**：重新运行最新版 `plugins/tonga-bots-patch/apply_bots_patch.py --bots-dir "<BFV>\plugins\Tonga-Bots" --apply`，自动排除 `Halftrack_Hanomag_AT`、`Halftrack_M3_AT`、`ChurchillAVRE`、`StaghoundMG` 并增加突破模式切区重生保护。

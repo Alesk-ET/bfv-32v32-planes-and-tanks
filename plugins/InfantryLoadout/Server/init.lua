@@ -1,11 +1,28 @@
--- InfantryLoadout: TONGA server plugin for offline BFV infantry weapon & attachment/specialization swapping.
--- Scans loaded VeniceSoldierCustomizationAsset kits on the current level, exports a readable catalog to
--- plugins\InfantryLoadout\data\catalog.txt, and applies custom weapons + unlockAssets via ApplyCustomization.
+-- InfantryLoadout: TONGA server plugin for offline BFV infantry weapon & optic/attachment swapping.
+-- Scans loaded VeniceSoldierCustomizationAsset kits on the current level, resolves real BFV weapon
+-- optic UnlockAssets (1x Nydar, 1.25x Lattey, 2x Aperture, 3x Medium/ZF4, 6x Long/ZF39, AA, Iron),
+-- exports a readable catalog to plugins\InfantryLoadout\data\catalog.txt, and applies custom weapons
+-- + unlockAssets via ApplyCustomization.
 
 local PREFIX = "!w"
 local SAVE_FILE = "loadout.txt"
 local CATALOG_FILE = "catalog.txt"
 local PARTS_FILE = "parts.txt"
+
+local okOpticsDb, OPTICS_DB = pcall(require, "optics_db")
+if not okOpticsDb or type(OPTICS_DB) ~= "table" then
+    OPTICS_DB = {}
+end
+
+local SCOPE_TAG_ALIASES = {
+    ["iron"] = "iron", ["ironsight"] = "iron", ["frontsight"] = "iron", ["机瞄"] = "iron", ["铁瞄"] = "iron", ["原版"] = "iron",
+    ["aa"] = "aa", ["aasight"] = "aa", ["防空"] = "aa", ["防空瞄具"] = "aa", ["防空镜"] = "aa",
+    ["1x"] = "1x", ["1"] = nil, ["1倍"] = "1x", ["一倍"] = "1x", ["红点"] = "1x", ["尼达尔"] = "1x", ["nydar"] = "1x", ["reflex"] = "1x", ["reflector"] = "1x",
+    ["1.25x"] = "1.25x", ["125x"] = "1.25x", ["1.25倍"] = "1.25x", ["拉泰"] = "1.25x", ["lattey"] = "1.25x", ["lense"] = "1.25x", ["lens"] = "1.25x",
+    ["2x"] = "2x", ["2倍"] = "2x", ["二倍"] = "2x", ["孔式"] = "2x", ["aperture"] = "2x", ["diopter"] = "2x", ["zf41"] = "2x",
+    ["3x"] = "3x", ["3倍"] = "3x", ["三倍"] = "3x", ["中倍"] = "3x", ["中距"] = "3x", ["medium"] = "3x", ["zf4"] = "3x", ["m84"] = "3x", ["zfg42"] = "3x",
+    ["6x"] = "6x", ["6倍"] = "6x", ["六倍"] = "6x", ["高倍"] = "6x", ["狙击镜"] = "6x", ["long"] = "6x", ["zf39"] = "6x", ["unertl"] = "6x",
+}
 
 local CLASSES = { "Assault", "Medic", "Support", "Recon" }
 local SLOT_LABELS = {
@@ -168,9 +185,55 @@ local function isSkippedWeaponName(fullName)
     return false
 end
 
--- Reads SoldierWeaponUnlockAsset.Customization.Customization.UnlockParts (optics, barrels, specializations, skins).
-local function scanWeaponParts(weaponAsset)
+local function weaponFolderOf(fullName)
+    if not fullName or fullName == "" then
+        return ""
+    end
+    local dir = fullName:match("^(.+/)[^/]+$")
+    return dir and dir:lower() or ""
+end
+
+local function isDummyPlaceholderOption(optName)
+    local base = shortNameOf(optName)
+    return base == "NoPackage" or base == "NoSkin" or base == "NoOptics"
+        or base == "NoBayonet" or base == "NoBarrel" or base == "NoRecoil"
+end
+
+-- Resolves real BFV optic UnlockAssets (from optics_db.lua) + any non-placeholder legacy UnlockParts.
+local function scanWeaponParts(weaponAsset, weaponFullName)
     local result = {}
+    local opticOptions = {}
+
+    -- 1. Real BFV weapon optics (UnlockAsset in global bundle[8], wired via SoldierWeaponUnlockAsset.UnlockRemappings)
+    local dbList = weaponFullName and OPTICS_DB[weaponFullName:lower()] or nil
+    if dbList and #dbList > 0 then
+        for _, item in ipairs(dbList) do
+            local container = ResourceManager:SearchForDataContainer(item.full)
+            if not container then
+                container = ResourceManager:SearchForDataContainer(item.full:lower())
+            end
+            if container then
+                table.insert(opticOptions, {
+                    asset = container,
+                    fullName = item.full,
+                    shortName = item.short,
+                    debugId = item.tag,
+                    tag = item.tag,
+                })
+            end
+        end
+        if #opticOptions > 0 then
+            table.insert(result, {
+                index = 1,
+                rawIndex = 0,
+                category = "BFV_OPTIC",
+                defaultIndex = 0,
+                options = opticOptions,
+            })
+        end
+    end
+
+    -- 2. Legacy Customization.Customization.UnlockParts (keep only real customizable parts, skip 1-opt No* placeholders)
     local ok, err = pcall(function()
         local wCust = weaponAsset.Customization
         if not wCust then
@@ -211,7 +274,8 @@ local function scanWeaponParts(weaponAsset)
                     })
                 end
             end
-            if #options > 0 then
+            local isPlaceholderOnly = (#options == 1 and isDummyPlaceholderOption(options[1].fullName))
+            if #options > 0 and not isPlaceholderOnly then
                 table.insert(result, {
                     index = #result + 1,
                     rawIndex = pIdx,
@@ -225,7 +289,7 @@ local function scanWeaponParts(weaponAsset)
     if not ok then
         logWarn("scanWeaponParts error: " .. tostring(err))
     end
-    return result
+    return result, opticOptions
 end
 
 local function registerKit(kitAsset, classHint)
@@ -247,15 +311,18 @@ local function registerKit(kitAsset, classHint)
                     if not isSkippedWeaponName(fullName) then
                         local entry = weaponsByFull[fullName]
                         if not entry then
+                            local scannedParts, scannedOptics = scanWeaponParts(weapon, fullName)
                             entry = {
                                 fullName = fullName,
                                 shortName = shortNameOf(fullName),
                                 norm = normalizeKey(shortNameOf(fullName)),
+                                folder = weaponFolderOf(fullName),
                                 slot = slot,
                                 slots = { [slot] = true },
                                 classes = { [className] = true },
                                 asset = weapon,
-                                parts = scanWeaponParts(weapon),
+                                parts = scannedParts,
+                                optics = scannedOptics,
                             }
                             weaponsByFull[fullName] = entry
                             table.insert(allWeapons, entry)
@@ -405,9 +472,15 @@ local function scanCatalog()
 
     catalogReady = #allWeapons > 0
     local withParts = exportCatalog()
-    logInfo(string.format("catalog scanned: %d kits, %d weapons (%d primary, %d with attachment parts) -> data\\%s",
-        catalogKitsCount, #allWeapons, #(weaponsBySlot[0] or {}), withParts, CATALOG_FILE))
-    return withParts
+    local withOptics = 0
+    for _, w in ipairs(weaponsBySlot[0] or {}) do
+        if w.optics and #w.optics > 0 then
+            withOptics += 1
+        end
+    end
+    logInfo(string.format("catalog scanned: %d kits, %d weapons (%d primary, %d with real optics, %d with parts) -> data\\%s",
+        catalogKitsCount, #allWeapons, #(weaponsBySlot[0] or {}), withOptics, withParts, CATALOG_FILE))
+    return withParts, withOptics
 end
 
 local function ensureCatalog()
@@ -639,6 +712,89 @@ local function livingSoldierOf(player)
     return nil
 end
 
+local function detectHeldPrimary(soldier)
+    ensureCatalog()
+    if not soldier then
+        return nil
+    end
+    local ok, dataName = pcall(function()
+        local wc = soldier.weaponsComponent
+        local list = wc and wc.weapons
+        local w = list and list[1]
+        local d = w and w.data
+        if not d then
+            return nil
+        end
+        local nm = d.name or d.Name
+        if nm and tostring(nm) ~= "" then
+            return tostring(nm)
+        end
+        return tostring(d)
+    end)
+    if not ok or not dataName or dataName == "" then
+        return nil
+    end
+    local low = dataName:lower()
+    local primaries = weaponsBySlot[0] or {}
+    -- 1. Exact weapon folder match (most reliable: Gameplay/Weapons/<Cat>/<Gun>/)
+    for _, entry in ipairs(primaries) do
+        if entry.folder ~= "" and low:find(entry.folder, 1, true) then
+            return entry
+        end
+    end
+    -- 2. Basename normalized match (strip leading U_ from unlock shortName)
+    local dNorm = normalizeKey(shortNameOf(dataName))
+    for _, entry in ipairs(primaries) do
+        local wBase = normalizeKey(entry.shortName:gsub("^[Uu]_", ""))
+        if wBase ~= "" and (dNorm == wBase or dNorm:find(wBase, 1, true) or wBase:find(dNorm, 1, true)) then
+            return entry
+        end
+    end
+    return nil
+end
+
+local function findOpticPart(weaponEntry)
+    if not (weaponEntry and weaponEntry.parts) then
+        return nil
+    end
+    for _, p in ipairs(weaponEntry.parts) do
+        if p.category == "BFV_OPTIC" then
+            return p
+        end
+    end
+    return nil
+end
+
+local function resolvePartOption(part, query)
+    if not part or not part.options then
+        return nil
+    end
+    local optNum = tonumber(query)
+    if optNum and optNum >= 1 and optNum <= #part.options then
+        return part.options[math.floor(optNum)]
+    end
+    local qTrim = tostring(query or ""):match("^%s*(.-)%s*$") or ""
+    local qLow = qTrim:lower()
+    local qNorm = normalizeKey(qTrim)
+    local mappedTag = SCOPE_TAG_ALIASES[qLow] or SCOPE_TAG_ALIASES[qTrim]
+    if mappedTag then
+        for _, o in ipairs(part.options) do
+            if o.tag == mappedTag or (o.debugId and o.debugId:lower() == mappedTag) then
+                return o
+            end
+        end
+    end
+    for _, o in ipairs(part.options) do
+        if (o.tag and o.tag:lower() == qLow)
+            or normalizeKey(o.shortName):find(qNorm, 1, true)
+            or o.fullName:lower():find(qLow, 1, true)
+            or normalizeKey(o.debugId):find(qNorm, 1, true) then
+            return o
+        end
+    end
+    return nil
+end
+
 local function applyLoadout(player, soldier, verbose)
     ensureCatalog()
     local pName = tostring(player.name)
@@ -772,15 +928,90 @@ local function handleCommand(player, text)
     rest = rest or ""
 
     if sub == "" or sub == "help" then
+        reply(player, "!w scope [3x|6x|2x|1.25x|1x|aa|iron|list|none] (给当前主武器换真倍镜，无需先选枪)")
         reply(player, "!w list [关键词|槽位0/1/2/5/6] | !w gun <武器名或编号> | !w slot <槽位> <武器名>")
-        reply(player, "!w parts [槽位] | !w att <分类号 选项/关键词> | !w attclear | !w show | !w reset | !w dump")
+        reply(player, "!w parts [槽位] | !w att <组号 选项|关键词> | !w attclear | !w show | !w reset | !w dump")
         return false
     end
 
     if sub == "dump" then
-        local withParts = scanCatalog()
-        reply(player, string.format("扫描完成: %d 个兵种包, %d 把武器 (%d 把含配件), 已导出 data\\%s",
-            catalogKitsCount, #allWeapons, withParts, CATALOG_FILE))
+        local withParts, withOptics = scanCatalog()
+        reply(player, string.format("扫描完成: %d 个兵种包, %d 把武器 (%d 把含真倍镜, %d 把含配件), 已导出 data\\%s",
+            catalogKitsCount, #allWeapons, withOptics or 0, withParts, CATALOG_FILE))
+        return false
+    end
+
+    if sub == "scope" or sub == "s" or sub == "optic" then
+        ensureCatalog()
+        local soldier = livingSoldierOf(player)
+        local classPreset = getActiveClassPresets(pName, className)
+        local cfg = classPreset and classPreset[0]
+        local weaponEntry = (cfg and cfg.weapon) and weaponsByFull[cfg.weapon] or nil
+
+        -- If player hasn't set a custom gun for this class yet, auto-detect the primary weapon they are holding.
+        local autoDetected = false
+        if not weaponEntry and soldier then
+            weaponEntry = detectHeldPrimary(soldier)
+            autoDetected = (weaponEntry ~= nil)
+        end
+
+        if not weaponEntry then
+            reply(player, string.format("[%s] 请先作为步兵部署，或先用 !w gun <武器名> 指定主武器", className))
+            return false
+        end
+
+        local opticPart = findOpticPart(weaponEntry)
+        if not opticPart or #opticPart.options == 0 then
+            reply(player, string.format("%s 在本关未加载可切换的倍镜资产", weaponEntry.shortName))
+            return false
+        end
+
+        local qLow = rest:lower()
+        if rest == "" or qLow == "list" then
+            local opts = {}
+            local curFull = cfg and cfg.atts and cfg.atts[opticPart.index]
+            for i, o in ipairs(opticPart.options) do
+                local mark = (curFull == o.fullName) and "*" or ""
+                table.insert(opts, string.format("%d:[%s]%s%s", i, o.tag or "?", o.shortName, mark))
+            end
+            reply(player, string.format("%s 可用倍镜 (%d 项): %s", weaponEntry.shortName, #opts, table.concat(opts, " | ")))
+            reply(player, "用法: !w scope 3x / 6x / 2x / 1.25x / 1x / aa / iron / 编号 / none")
+            return false
+        end
+
+        cfg = getOrCreateSlotConfig(pName, className, 0)
+        if not cfg.weapon then
+            cfg.weapon = weaponEntry.fullName
+            cfg.atts = cfg.atts or {}
+        end
+        cfg.atts = cfg.atts or {}
+
+        if qLow == "none" or qLow == "clear" or rest == "0" then
+            cfg.atts[opticPart.index] = nil
+            savePresets()
+            reply(player, string.format("[%s] 已清除 %s 的自定义倍镜", className, weaponEntry.shortName))
+        else
+            local chosenOpt = resolvePartOption(opticPart, rest)
+            if not chosenOpt then
+                local avail = {}
+                for _, o in ipairs(opticPart.options) do
+                    table.insert(avail, o.tag or o.shortName)
+                end
+                reply(player, string.format("%s 不支持倍镜 '%s' (本枪可用: %s)", weaponEntry.shortName, rest, table.concat(avail, ", ")))
+                return false
+            end
+            cfg.atts[opticPart.index] = chosenOpt.fullName
+            savePresets()
+            local note = autoDetected and " (已自动识别当前主武器)" or ""
+            reply(player, string.format("[%s] %s 已装配 [%s] %s%s",
+                className, weaponEntry.shortName, chosenOpt.tag or "optic", chosenOpt.shortName, note))
+        end
+
+        if soldier then
+            applyLoadout(player, soldier, true)
+        else
+            reply(player, "你当前未存活或在载具内，下次步兵重生时自动套用倍镜")
+        end
         return false
     end
 
@@ -952,21 +1183,7 @@ local function handleCommand(player, text)
                 savePresets()
                 reply(player, string.format("已清除组%d配件", pIdx))
             else
-                local optNum = tonumber(optQuery)
-                local chosenOpt = nil
-                if optNum and optNum >= 1 and optNum <= #part.options then
-                    chosenOpt = part.options[math.floor(optNum)]
-                else
-                    local qNorm = normalizeKey(optQuery)
-                    for _, o in ipairs(part.options) do
-                        if normalizeKey(o.shortName):find(qNorm, 1, true)
-                            or o.fullName:lower():find(optQuery:lower(), 1, true)
-                            or normalizeKey(o.debugId):find(qNorm, 1, true) then
-                            chosenOpt = o
-                            break
-                        end
-                    end
-                end
+                local chosenOpt = resolvePartOption(part, optQuery)
                 if not chosenOpt then
                     reply(player, string.format("组%d未找到 '%s'，请看 !w parts 或 data\\%s", pIdx, optQuery, PARTS_FILE))
                     return false
@@ -976,19 +1193,12 @@ local function handleCommand(player, text)
                 reply(player, string.format("已为 %s 组%d配置 %s", weaponEntry.shortName, pIdx, chosenOpt.shortName))
             end
         else
-            -- Single keyword search across all parts
-            local qNorm = normalizeKey(rest)
+            -- Single keyword/tag search across all parts
             local foundPart, foundOpt = nil, nil
             for _, p in ipairs(weaponEntry.parts) do
-                for _, o in ipairs(p.options) do
-                    if normalizeKey(o.shortName):find(qNorm, 1, true)
-                        or o.fullName:lower():find(rest:lower(), 1, true)
-                        or normalizeKey(o.debugId):find(qNorm, 1, true) then
-                        foundPart, foundOpt = p, o
-                        break
-                    end
-                end
-                if foundOpt then
+                local opt = resolvePartOption(p, rest)
+                if opt then
+                    foundPart, foundOpt = p, opt
                     break
                 end
             end
@@ -1170,4 +1380,4 @@ Events:Subscribe("UpdateManager:Update", function(deltaTime, pass)
 end)
 
 loadPresets()
-logInfo("InfantryLoadout v0.1.0 loaded (chat commands: !w help)")
+logInfo("InfantryLoadout v0.2.0 loaded (chat commands: !w scope / !w help)")

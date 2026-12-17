@@ -4,7 +4,9 @@
 
 - **菲耶尔 652 征服（Fjell 652 Conquest）— 32v32 纯空战**：每方基地 **35** + C 点 1 = **36 个空中出生点**，解除 `TotalCountSimultaneouslyOfType = 6` 封顶至 `36`，**移除原版「全占 5 点封禁基地飞机」逻辑**，即使 32v32 满编（31 AI + 1 真人）也始终保留 3–4 个热备槽位让玩家阵亡零等待秒部署；搭配 3 Hz 缓存版 `BanAA` 服务端插件禁用防空与 63 机高空射线/BFM 性能优化补丁。
 - **战车风暴征服（Panzerstorm UK/GER & US/GER Conquest）— 32v32 纯坦克战**：每方基地 32 + 据点 2 = **34 个坦克出生点**，全部 52 个新增地面出生点均经游戏内 Frostbite `RaycastManager` 实测校准地面高程、避开建筑/工事/补给站且严格位于基地战斗区域内，实测可稳定刷出几十辆同屏坦克混战。
-- **离线步兵自定义武器与配件插件（`InfantryLoadout`）**：局内通过 `!w` 聊天指令热切换主/副武器、装备、手雷以及瞄具/专长配件，支持自动扫描当前关卡全部可用武器并导出清单（实测单图可扫出 206 把武器、69 把主武器及全部配件分类），按玩家×兵种持久化保存并在重生时自动套用。
+- **载具武器无限弹药与零冷却补丁（`bfv_vehicle_ammo_patcher.py`）**：面向全图载具主炮/机枪/机炮/航弹/火箭的可逆 EBX v2 原地补丁，实现无限弹夹、零过热与极速补给，同时**完整保留全部载具功能性装备冷却**（烟雾弹、快速维修、增压器、重生信标等）并兼顾 `Tonga-Bots` 轰炸机 AI 识别与开火节奏。
+- **太平洋 4 图网络注册表防闪退补丁（`bfv_pacific_netreg_patcher.py`）**：根治搭配 Universal Vehicles MOD 游玩硫磺岛 / 太平洋风暴 / 威克岛 / 所罗门群岛时因 `Vehicle_Halftrack_Hanomag_AT`（Pakwagen）缺失 3 个 `NetworkRegistryAsset` 条目引发的中途黑屏断线或卡死闪退（`0xDEADBEEF` BitStream 错位）。
+- **离线步兵自定义武器与真倍镜插件（`InfantryLoadout`）**：局内通过 `!w` 聊天指令热切换主/副武器、装备、手雷以及 **69 把主武器的 240 个真实倍镜 `UnlockAsset`**（1x/1.25x/2x/3x/6x/防空镜/机瞄），按玩家×兵种持久化保存并在重生时自动套用。
 
 > **免责声明**：本项目仅用于 **离线 / 本地 TONGA 私人对局与技术研究**，不包含任何 EA/DICE 游戏原文件、Frosty、TONGA 或第三方 MOD 的二进制文件。**严禁**将任何修改用于 EA 官方联机服务器。
 
@@ -16,6 +18,8 @@
 bfv-32v32-planes-and-tanks/
 ├── patcher/
 │   ├── bfv_32v32_patcher.py             # 统一动态 Manifest/EBX 补丁器（支持菲耶尔 & 战车风暴英德/美德）
+│   ├── bfv_vehicle_ammo_patcher.py      # 载具武器无限弹药/零过热/零装填可逆补丁（严格保留载具装备冷却）
+│   ├── bfv_pacific_netreg_patcher.py    # 太平洋 4 图 NetworkRegistry 防闪退补丁（修复 Pakwagen 缺失注册）
 │   └── panzerstorm_calibrated_pads.json # 引擎 Raycast 实测校准的 52 个战车风暴地面坐标
 ├── plugins/
 │   ├── BanAA/                           # 独立禁防空服务端插件（3 Hz 缓存版：清除防空筒弹药 + 踢出防空载具）
@@ -67,6 +71,28 @@ python patcher/bfv_32v32_patcher.py `
   ```
 - **注意**：每次在 Frosty 中增删 MOD 导致 `ModData` 重建后，重新运行一次 `--apply` 即可（无需手工删备份，若重建了新 `ModData` 请先删掉旧的 `_32v32_backups` 再重新 `--apply`）。
 
+#### （可选）应用载具无限弹药补丁 & 太平洋 4 图防闪退补丁
+
+以下两个补丁与 `bfv_32v32_patcher.py` 均为**零 bundle 重叠、独立专用 CAS、随时可 `--verify` / `--restore` 互不干扰**：
+
+```powershell
+# 1. 载具武器无限弹夹 / 零冷却 / 零过热（自动排除烟雾/快修等载具装备）
+python patcher/bfv_vehicle_ammo_patcher.py `
+  --game-dir "C:\Path\To\Battlefield V" `
+  --mod-pack TONGA `
+  --frosty-dir "C:\Path\To\FrostyModManager" `
+  --apply
+
+# 2. 太平洋 4 图（硫磺岛/太平洋风暴/威克岛/所罗门）Pakwagen 网络注册表防闪退修复
+python patcher/bfv_pacific_netreg_patcher.py `
+  --game-dir "C:\Path\To\Battlefield V" `
+  --mod-pack TONGA `
+  --frosty-dir "C:\Path\To\FrostyModManager" `
+  --apply
+```
+
+- 两者均支持 `--dry-run`（预检改动）、`--verify`（校验完整性）与 `--restore`（洁净还原），也支持通过环境变量 `BFV_GAME_DIR` / `FROSTY_DIR` 省略路径参数。
+
 ### 第 2 步：安装人机补丁与可选禁防空插件
 
 1. **给 `Tonga-Bots` 打上分图 32v32 补丁与 63 机性能优化**（自动保存 `.pre32v32.bak` 备份，随时 `--restore` 还原）：
@@ -98,15 +124,16 @@ python patcher/bfv_32v32_patcher.py `
    - 将 `plugins/BanAA` 整个文件夹复制到 `<BFV>\plugins\BanAA`。
    - 在 `<BFV>\plugins\modlist.txt` 末尾新增一行 `BanAA`。
 
-3. **（可选，步兵换枪/配配件推荐）安装 `InfantryLoadout` 插件**：
+3. **（可选，步兵换枪/配真倍镜推荐）安装 `InfantryLoadout` 插件**：
    - 将 `plugins/InfantryLoadout` 整个文件夹复制到 `<BFV>\plugins\InfantryLoadout`。
    - 在 `<BFV>\plugins\modlist.txt` 末尾新增一行 `InfantryLoadout`。
-   - 进局后会自动扫描当前关卡的全部兵种武器并导出清单至 `<BFV>\plugins\InfantryLoadout\data\catalog.txt`，在游戏聊天框即可使用 `!w` 指令即时换枪配配件并自动保存（重生自动套用）：
+   - 进局后会自动扫描当前关卡全部兵种武器，并从全局资源包解析 **69 把主武器的 240 个真实倍镜 `UnlockAsset`**（1x 尼达尔红点 / 1.25x 拉泰 / 2x 孔式 / 3x 中距镜 / 6x 狙击镜 / 防空瞄具 / 机瞄，通过引擎原生 `UnlockRemappings` 自动加载模型与对应倍率），在聊天框即可热切换并持久化保存（重生自动套用）：
+     - `!w scope [3x|6x|2x|1.25x|1x|aa|iron|list|none]`（简写 `!w s 3x`）：给当前主武器直接换真倍镜（未提前 `!w gun` 时会自动识别手里正在拿的主武器）
      - `!w help`：查看全部命令
      - `!w list [关键词|0/1/2/5/6]`：按槽位或关键词查本图可用武器（如 `!w list stg`）
      - `!w gun <武器名或编号>` / `!w slot <槽位> <武器名>`：替换主武器或副武器/装备/手雷
-     - `!w parts [槽位]`：查看当前武器全部配件/专长组并导出 `data\parts.txt`
-     - `!w att <组号> <选项号或关键词>` / `!w att <关键词>`：配置瞄具、枪管、专长等配件
+     - `!w parts [槽位]`：查看当前武器全部真倍镜与配件组并导出 `data\parts.txt`
+     - `!w att <组号> <选项号或关键词>` / `!w att <关键词>`：配置倍镜、刺刀或专长配件
      - `!w show` / `!w apply` / `!w auto on|off` / `!w reset [all]`：查看、立即重套、开关自动套用或恢复原版
 
 4. **（可选）开局/开播前一键自检**：
@@ -135,7 +162,7 @@ python patcher/bfv_32v32_patcher.py `
 2. **致 `MarneBF/Tonga-Bots`**：
    - 修复第三方载具 MOD 在普通坦克出生点混入小队支援车时被整点跳过导致「人机零坦克」的兼容问题；
    - 建议 `rescan()` 按阵营分队统计、暴露 `MaxBotPlanes` / `MaxBotTanks` 配置项、缩短大载具局超时暂停（20 s → 2 s）以及大数量坦克下的 CPU 减负策略。
-3. **致通用载具类 Frosty MOD 社区**：无需绑定旧版人机或破坏式覆写的兼容思路，以及 BFV `Manifest` + `cas.cat` 双索引避坑要点。
+3. **致通用载具类 Frosty MOD 社区**：无需绑定旧版人机或破坏式覆写的兼容思路、BFV `Manifest` + `cas.cat` 双索引避坑要点，以及太平洋 4 图 `NetworkRegistryAsset` 遗漏 Pakwagen 3 个资产导致全队随机闪退的根因与修复清单。
 
 ---
 
